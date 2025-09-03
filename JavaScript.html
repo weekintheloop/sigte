@@ -1,0 +1,770 @@
+<script>
+// =================================================================================
+// ======================= GLOBAL VARIABLES & CONFIG =========================
+// =================================================================================
+const CONFIG = {
+    DEBOUNCE_DELAY: 300, // ms
+    API_ENDPOINT: 'https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec',
+    DEFAULT_THEME: 'light',
+    MAX_RECENT_ITEMS: 5,
+    CHART_COLORS: {
+        light: {
+            backgroundColor: 'rgba(75, 192, 192, 0.2)',
+            borderColor: 'rgba(75, 192, 192, 1)',
+        },
+        dark: {
+            backgroundColor: 'rgba(118, 227, 227, 0.2)',
+            borderColor: 'rgba(118, 227, 227, 1)',
+        }
+    }
+};
+
+let currentSection = 'dashboard';
+let charts = {}; // Store chart instances
+
+// ================// =================================================================
+// ================= SCHOOL PERFORMANCE MANAGER ==================
+// =================================================================
+
+const SchoolPerformanceManager = {
+    charts: {},
+    init() {
+        this.bindEvents();
+        this.loadSchoolOptions();
+    },
+
+    bindEvents() {
+        document.getElementById('compare-schools-btn')?.addEventListener('click', () => this.generateComparisonReport());
+        document.getElementById('generate-performance-report')?.addEventListener('click', () => this.generateAIReport());
+    },
+
+    async loadSchoolOptions() {
+        try {
+            google.script.run
+                .withSuccessHandler(data => {
+                    if (data.success) {
+                        const selects = ['school1-select', 'school2-select'];
+                        selects.forEach(selectId => {
+                            const select = document.getElementById(selectId);
+                            if (select) {
+                                select.innerHTML = '<option value="">Selecione uma escola</option>';
+                                data.data.forEach(school => {
+                                    const option = document.createElement('option');
+                                    option.value = school.value;
+                                    option.textContent = school.text;
+                                    select.appendChild(option);
+                                });
+                            }
+                        });
+                    }
+                })
+                .getDropdownData('escolas');
+        } catch (error) {
+            console.error('Erro ao carregar opções de escolas:', error);
+        }
+    },
+
+    async generateComparisonReport() {
+        const school1 = document.getElementById('school1-select')?.value;
+        const school2 = document.getElementById('school2-select')?.value;
+        const period = document.getElementById('performance-period')?.value;
+
+        if (!school1 || !school2) {
+            App.showNotification('Por favor, selecione duas escolas para comparar.', 'warning');
+            return;
+        }
+
+        const btn = document.getElementById('compare-schools-btn');
+        const originalText = btn.innerHTML;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i>Comparando...';
+        btn.disabled = true;
+
+        try {
+            google.script.run
+                .withSuccessHandler(data => this.handleComparisonSuccess(data))
+                .withFailureHandler(error => this.handleComparisonError(error))
+                .SchoolPerformanceService.compareSchools({ school1, school2, period });
+        } catch (error) {
+            this.handleComparisonError(error);
+        } finally {
+            btn.innerHTML = originalText;
+            btn.disabled = false;
+        }
+    },
+
+    handleComparisonSuccess(response) {
+        if (response.success) {
+            document.getElementById('school-comparison-results').style.display = 'block';
+            this.renderComparisonCharts(response.data);
+            this.displayDetailedReport(response.data);
+            this.displayRecommendations(response.data.recommendations);
+            App.showNotification('Comparação gerada com sucesso!', 'success');
+        } else {
+            this.handleComparisonError(response.message);
+        }
+    },
+
+    handleComparisonError(error) {
+        console.error('Erro na comparação de escolas:', error);
+        App.showNotification(`Erro ao comparar escolas: ${error}`, 'error');
+        document.getElementById('school-comparison-results').style.display = 'none';
+    },
+
+    renderComparisonCharts(data) {
+        this.createChart('performance-chart', 'bar', {
+            labels: ['Desempenho Geral', 'Frequência Média', 'Engajamento'],
+            datasets: [
+                {
+                    label: data.school1.name,
+                    data: [data.school1.scores.overall, data.school1.scores.attendance, data.school1.scores.engagement],
+                    backgroundColor: 'rgba(59, 130, 246, 0.7)',
+                },
+                {
+                    label: data.school2.name,
+                    data: [data.school2.scores.overall, data.school2.scores.attendance, data.school2.scores.engagement],
+                    backgroundColor: 'rgba(239, 68, 68, 0.7)',
+                }
+            ]
+        });
+
+        this.createChart('incidents-chart', 'doughnut', {
+            labels: [data.school1.name, data.school2.name],
+            datasets: [{
+                data: [data.school1.incidents, data.school2.incidents],
+                backgroundColor: ['rgba(59, 130, 246, 0.8)', 'rgba(239, 68, 68, 0.8)'],
+            }]
+        });
+    },
+
+    createChart(canvasId, type, data) {
+        const canvas = document.getElementById(canvasId);
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+
+        if (this.charts[canvasId]) {
+            this.charts[canvasId].destroy();
+        }
+
+        this.charts[canvasId] = new Chart(ctx, {
+            type: type,
+            data: data,
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { position: 'bottom' }
+                }
+            }
+        });
+    },
+
+    displayDetailedReport(data) {
+        const container = document.getElementById('detailed-comparison-report');
+        if (!container) return;
+
+        const renderSchoolData = (school) => `
+            <div class="p-4 border border-secondary-200 rounded-lg">
+                <h4 class="font-semibold text-lg mb-2">${school.name}</h4>
+                <ul class="space-y-2">
+                    <li class="flex justify-between"><span>Desempenho Geral:</span> <span class="font-bold">${school.scores.overall.toFixed(1)}</span></li>
+                    <li class="flex justify-between"><span>Frequência Média:</span> <span class="font-bold">${school.scores.attendance.toFixed(1)}%</span></li>
+                    <li class="flex justify-between"><span>Engajamento:</span> <span class="font-bold">${school.scores.engagement.toFixed(1)}</span></li>
+                    <li class="flex justify-between"><span>Incidentes:</span> <span class="font-bold">${school.incidents}</span></li>
+                    <li class="flex justify-between"><span>Alunos de Alto Risco:</span> <span class="font-bold">${school.highRiskStudents}</span></li>
+                </ul>
+            </div>
+        `;
+
+        container.innerHTML = `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                ${renderSchoolData(data.school1)}
+                ${renderSchoolData(data.school2)}
+            </div>
+        `;
+    },
+
+    displayRecommendations(recommendations) {
+        const container = document.getElementById('performance-recommendations');
+        if (!container) return;
+
+        const html = recommendations.map(rec => `
+            <div class="p-4 bg-secondary-50 rounded-lg mb-3">
+                <h5 class="font-semibold text-secondary-900 mb-1">${rec.title}</h5>
+                <p class="text-secondary-700 text-sm">${rec.description}</p>
+            </div>
+        `).join('');
+
+        container.innerHTML = html;
+    },
+
+    async generateAIReport() {
+        const school1 = document.getElementById('school1-select')?.value;
+        const school2 = document.getElementById('school2-select')?.value;
+
+        if (!school1 || !school2) {
+            App.showNotification('Por favor, selecione duas escolas para gerar o relatório.', 'warning');
+            return;
+        }
+
+        const btn = document.getElementById('generate-performance-report');
+        const originalText = btn.innerHTML;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i>Gerando Relatório IA...';
+        btn.disabled = true;
+
+        try {
+            google.script.run
+                .withSuccessHandler(data => {
+                    if (data.success) {
+                        this.displayAIReport(data.data.report);
+                        App.showNotification('Relatório IA gerado com sucesso!', 'success');
+                    } else {
+                        App.showNotification(`Erro ao gerar relatório IA: ${data.message}`, 'error');
+                    }
+                })
+                .withFailureHandler(error => {
+                    console.error('Erro no relatório IA:', error);
+                    App.showNotification(`Erro ao gerar relatório IA: ${error}`, 'error');
+                })
+                .GeminiReportService.generateSchoolComparisonReport(school1, school2);
+        } catch (error) {
+            console.error('Erro ao gerar relatório IA:', error);
+            App.showNotification(`Erro ao gerar relatório IA: ${error}`, 'error');
+        } finally {
+            btn.innerHTML = originalText;
+            btn.disabled = false;
+        }
+    },
+
+    displayAIReport(report) {
+        const container = document.getElementById('ai-performance-report');
+        if (!container) return;
+        container.innerHTML = `<div class="prose max-w-none">${this.formatMarkdown(report)}</div>`;
+    },
+
+    formatMarkdown(text) {
+        return text
+            .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*(.*?)\*/g, '<em>$1</em>')
+            .replace(/\n/g, '<br>');
+    }
+};
+
+// =================================================================
+// =================== CRITICAL ROUTES MANAGER ===================
+// =================================================================
+
+const CriticalRoutesManager = {
+    charts: {},
+    init() {
+        this.bindEvents();
+        this.populateSchoolFilter();
+    },
+    bindEvents() {
+        document.getElementById('analyze-critical-routes')?.addEventListener('click', () => {
+            this.analyzeCriticalRoutes();
+        });
+        document.getElementById('generate-critical-report')?.addEventListener('click', () => {
+            this.generateCriticalReport();
+        });
+        document.getElementById('refresh-critical-routes')?.addEventListener('click', () => {
+            this.refreshAnalysis();
+        });
+    },
+    async populateSchoolFilter() {
+        try {
+            google.script.run
+                .withSuccessHandler(data => {
+                    const select = document.getElementById('filter-school');
+                    if (select && data.success) {
+                        select.innerHTML = '<option value="">Todas as Escolas</option>';
+                        data.data.forEach(school => {
+                            const option = document.createElement('option');
+                            option.value = school.value;
+                            option.textContent = school.text;
+                            select.appendChild(option);
+                        });
+                    }
+                })
+                .getDropdownData('escolas');
+        } catch (error) {
+            console.error('Erro ao popular filtro de escolas:', error);
+        }
+    },
+    analyzeCriticalRoutes() {
+        const btn = document.getElementById('analyze-critical-routes');
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Analisando...`;
+        btn.disabled = true;
+
+        const options = {
+            school: document.getElementById('filter-school').value,
+            period: document.getElementById('filter-period').value,
+            minIncidents: document.getElementById('filter-min-incidents').value,
+            maxOccupancy: document.getElementById('filter-max-occupancy').value
+        };
+
+        google.script.run
+            .withSuccessHandler(data => this.handleAnalysisSuccess(data))
+            .withFailureHandler(error => this.handleAnalysisError(error))
+            .withFinally(() => {
+                btn.innerHTML = originalHtml;
+                btn.disabled = false;
+            })
+            .CriticalRoutesService.analyzeCriticalRoutes(options);
+    },
+    handleAnalysisSuccess(response) {
+        if (response.success) {
+            document.getElementById('critical-routes-analysis-results').style.display = 'block';
+            this.displayStatistics(response.data.statistics);
+            this.displayCriticalRoutesTable(response.data.criticalRoutes);
+            this.displayIntelligentSuggestions(response.data.suggestions);
+            this.createRoutesChart(response.data.criticalRoutes);
+            App.showNotification('Análise de rotas críticas concluída!', 'success');
+        } else {
+            this.handleAnalysisError(response.message);
+        }
+    },
+    handleAnalysisError(error) {
+        console.error('Erro na análise de rotas:', error);
+        App.showNotification(`Erro ao analisar rotas: ${error}`, 'error');
+        document.getElementById('critical-routes-analysis-results').style.display = 'none';
+    },
+    displayStatistics(stats) {
+        document.getElementById('total-routes-analyzed').textContent = stats.totalRoutes;
+        document.getElementById('critical-routes-found').textContent = stats.criticalRoutesCount;
+        document.getElementById('average-incidents').textContent = stats.averageIncidents.toFixed(1);
+        document.getElementById('average-occupancy').textContent = stats.averageOccupancy.toFixed(1) + '%';
+    },
+    displayCriticalRoutesTable(routes) {
+        const tbody = document.getElementById('critical-routes-table-body');
+        if (!tbody) return;
+        tbody.innerHTML = routes.map(route => `
+            <tr class="hover:bg-secondary-50">
+                <td class="p-3">${route.name}</td>
+                <td class="p-3">${route.incidents}</td>
+                <td class="p-3">${route.occupancy.toFixed(1)}%</td>
+                <td class="p-3"><span class="badge badge-${route.risk.toLowerCase()}">${route.risk}</span></td>
+                <td class="p-3">${route.vehicle}</td>
+                <td class="p-3">${route.driver}</td>
+            </tr>
+        `).join('');
+    },
+    displayIntelligentSuggestions(suggestions) {
+        const container = document.getElementById('intelligent-suggestions');
+        if (!container) return;
+        container.innerHTML = suggestions.map(s => `
+            <div class="suggestion-item">
+                <i class="fas ${s.icon} icon"></i>
+                <div>
+                    <h5 class="font-bold">${s.title}</h5>
+                    <p class="text-secondary-700 text-sm">${s.description}</p>
+                </div>
+            </div>
+        `).join('');
+    },
+    createRoutesChart(routes) {
+        const canvas = document.getElementById('critical-routes-chart');
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+
+        if (this.charts.routes) {
+            this.charts.routes.destroy();
+        }
+
+        this.charts.routes = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: routes.map(r => r.name),
+                datasets: [
+                    {
+                        label: 'Incidentes',
+                        data: routes.map(r => r.incidents),
+                        backgroundColor: 'rgba(239, 68, 68, 0.7)',
+                        yAxisID: 'yIncidents',
+                    },
+                    {
+                        label: 'Ocupação (%)',
+                        data: routes.map(r => r.occupancy),
+                        backgroundColor: 'rgba(245, 158, 11, 0.7)',
+                        yAxisID: 'yOccupancy',
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    yIncidents: { type: 'linear', position: 'left', beginAtZero: true, title: { display: true, text: 'Incidentes' } },
+                    yOccupancy: { type: 'linear', position: 'right', min: 0, max: 100, title: { display: true, text: 'Ocupação (%)' }, grid: { drawOnChartArea: false } }
+                }
+            }
+        });
+    },
+    generateCriticalReport() {
+        const btn = document.getElementById('generate-critical-report');
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Gerando...`;
+        btn.disabled = true;
+
+        google.script.run
+            .withSuccessHandler(data => {
+                if (data.success) {
+                    App.showNotification('Relatório gerado e enviado por e-mail!', 'success');
+                } else {
+                    App.showNotification(`Erro ao gerar relatório: ${data.message}`, 'error');
+                }
+            })
+            .withFailureHandler(error => App.showNotification(`Erro ao gerar relatório: ${error}`, 'error'))
+            .withFinally(() => {
+                btn.innerHTML = originalHtml;
+                btn.disabled = false;
+            })
+            .GeminiReportService.generateCriticalRoutesReport();
+    },
+    refreshAnalysis() {
+        this.analyzeCriticalRoutes();
+        App.showNotification('Análise atualizada.', 'info');
+    }
+};
+
+// =================================================================
+// ==================== ABSENCE ANALYSIS MANAGER ===================
+// =================================================================
+
+const AbsenceAnalysisManager = {
+    charts: {},
+    currentData: null,
+    init() {
+        this.bindEvents();
+        this.populateSchoolFilter();
+    },
+    bindEvents() {
+        const analyzeBtn = document.getElementById('analyze-absences');
+        const reportBtn = document.getElementById('generate-absence-report');
+        if (analyzeBtn) {
+            analyzeBtn.addEventListener('click', () => this.analyzeAbsencePatterns());
+        }
+        if (reportBtn) {
+            reportBtn.addEventListener('click', () => this.generateAbsenceReport());
+        }
+        const filters = ['absence-period', 'absence-school-filter', 'absence-risk-filter'];
+        filters.forEach(filterId => {
+            const element = document.getElementById(filterId);
+            if (element) {
+                element.addEventListener('change', () => this.applyFilters());
+            }
+        });
+    },
+    async populateSchoolFilter() {
+        try {
+            google.script.run
+                .withSuccessHandler(data => {
+                    if (data.success) {
+                        const select = document.getElementById('absence-school-filter');
+                        if (select) {
+                            select.innerHTML = '<option value="">Todas as Escolas</option>';
+                            data.data.forEach(school => {
+                                const option = document.createElement('option');
+                                option.value = school.value;
+                                option.textContent = school.text;
+                                select.appendChild(option);
+                            });
+                        }
+                    }
+                })
+                .getDropdownData('escolas');
+        } catch (error) {
+            console.error('Erro ao popular filtro de escolas:', error);
+        }
+    },
+    getAnalysisOptions() {
+        return {
+            period: document.getElementById('absence-period')?.value || '30d',
+            school: document.getElementById('absence-school-filter')?.value || 'all',
+            riskLevel: document.getElementById('absence-risk-filter')?.value || 'all'
+        };
+    },
+    async analyzeAbsencePatterns() {
+        const analyzeBtn = document.getElementById('analyze-absences');
+        const originalText = analyzeBtn.innerHTML;
+        try {
+            analyzeBtn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i>Analisando...';
+            analyzeBtn.disabled = true;
+            document.getElementById('absence-analysis-results').style.display = 'none';
+
+            const options = this.getAnalysisOptions();
+
+            google.script.run
+                .withSuccessHandler(data => this.handleAnalysisSuccess(data))
+                .withFailureHandler(error => this.handleAnalysisError(error))
+                .AbsenceAnalysisService.analyzeAbsencePatterns(options);
+
+        } catch (error) {
+            this.handleAnalysisError(error);
+        } finally {
+            analyzeBtn.innerHTML = originalText;
+            analyzeBtn.disabled = false;
+        }
+    },
+    handleAnalysisSuccess(response) {
+        if (response.success) {
+            this.currentData = response.data;
+            document.getElementById('absence-analysis-results').style.display = 'block';
+            this.displayAbsenceStats(response.data.statistics);
+            this.createRiskDistributionChart(response.data.statistics);
+            this.createSchoolAbsenceChart(response.data.schoolAnalysis);
+            this.displayCriticalCases(response.data.dropoutRisks);
+            this.displaySchoolAnalysisTable(response.data.schoolAnalysis);
+            this.displayRecommendations(response.data.recommendations);
+            App.showNotification('Análise de ausências concluída.', 'success');
+        } else {
+            this.handleAnalysisError(response.message);
+        }
+    },
+    handleAnalysisError(error) {
+        console.error('Erro na análise de ausências:', error);
+        App.showNotification('Erro ao analisar ausências: ' + error, 'error');
+    },
+    displayAbsenceStats(stats) {
+        const fields = {
+            'total-students-analyzed': stats.totalStudents,
+            'average-absence-rate': `${stats.averageAbsenceRate.toFixed(1)}%`,
+            'high-risk-students': stats.highRiskStudents,
+            'critical-schools-count': stats.criticalSchools
+        };
+        for (const [id, value] of Object.entries(fields)) {
+            const el = document.getElementById(id);
+            if (el) el.textContent = value;
+        }
+    },
+    createRiskDistributionChart(stats) {
+        const canvas = document.getElementById('risk-distribution-chart');
+        if (!canvas) return;
+        
+        const ctx = canvas.getContext('2d');
+        
+        if (this.charts.riskDistribution) {
+            this.charts.riskDistribution.destroy();
+        }
+        
+        this.charts.riskDistribution = new Chart(ctx, {
+            type: 'doughnut',
+            data: {
+                labels: ['Alto Risco', 'Médio Risco', 'Baixo Risco'],
+                datasets: [{
+                    data: [stats.highRiskStudents, stats.mediumRiskStudents, stats.lowRiskStudents],
+                    backgroundColor: [
+                        'rgba(239, 68, 68, 0.8)',
+                        'rgba(245, 158, 11, 0.8)',
+                        'rgba(34, 197, 94, 0.8)'
+                    ],
+                    borderWidth: 2
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        position: 'bottom'
+                    }
+                }
+            }
+        });
+    },
+    
+    createSchoolAbsenceChart(schoolData) {
+        const canvas = document.getElementById('school-absence-chart');
+        if (!canvas) return;
+        
+        const ctx = canvas.getContext('2d');
+        
+        if (this.charts.schoolAbsence) {
+            this.charts.schoolAbsence.destroy();
+        }
+        
+        const topSchools = schoolData.slice(0, 10);
+        
+        this.charts.schoolAbsence = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: topSchools.map(s => s.school),
+                datasets: [{
+                    label: 'Taxa de Ausência (%)',
+                    data: topSchools.map(s => s.averageAbsenceRate),
+                    backgroundColor: 'rgba(239, 68, 68, 0.6)',
+                    borderColor: 'rgba(239, 68, 68, 1)',
+                    borderWidth: 1
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        max: 100
+                    }
+                }
+            }
+        });
+    },
+    
+    displayCriticalCases(dropoutRisks) {
+        const container = document.getElementById('critical-dropout-cases');
+        if (!container) return;
+        
+        if (dropoutRisks.length === 0) {
+            container.innerHTML = '<p class="text-secondary-500 text-center">Nenhum caso crítico identificado.</p>';
+            return;
+        }
+        
+        const html = dropoutRisks.slice(0, 10).map((risk, index) => `
+            <div class="flex items-center justify-between p-4 bg-red-50 border border-red-200 rounded-lg mb-3">
+                <div class="flex-1">
+                    <h5 class="font-semibold text-red-900">${index + 1}. ${risk.studentName}</h5>
+                    <p class="text-sm text-red-700">ID: ${risk.studentId} | Escola: ${risk.school}</p>
+                    <div class="flex gap-4 mt-2 text-sm">
+                        <span class="text-red-600">Ausências: ${risk.absenceRate.toFixed(1)}%</span>
+                        <span class="text-red-600">Consecutivas: ${risk.consecutiveAbsences} dias</span>
+                        <span class="badge badge-${risk.riskLevel === 'ALTO' ? 'danger' : 'warning'}">${risk.riskLevel}</span>
+                    </div>
+                </div>
+                <div class="text-red-500">
+                    <i class="fas fa-exclamation-triangle text-2xl"></i>
+                </div>
+            </div>
+        `).join('');
+        
+        container.innerHTML = html;
+    },
+    
+    displaySchoolAnalysisTable(schoolData) {
+        const container = document.getElementById('school-analysis-table');
+        if (!container) return;
+        
+        const html = `
+            <table class="min-w-full divide-y divide-secondary-200">
+                <thead class="bg-secondary-50">
+                    <tr>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">Escola</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">Taxa Média</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">Alto Risco</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">Total Alunos</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-secondary-500 uppercase tracking-wider">Status</th>
+                    </tr>
+                </thead>
+                <tbody class="bg-white divide-y divide-secondary-200">
+                    ${schoolData.map(school => `
+                        <tr>
+                            <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-secondary-900">${school.school}</td>
+                            <td class="px-6 py-4 whitespace-nowrap text-sm text-secondary-500">${school.averageAbsenceRate.toFixed(1)}%</td>
+                            <td class="px-6 py-4 whitespace-nowrap text-sm text-red-600">${school.highRiskStudents}</td>
+                            <td class="px-6 py-4 whitespace-nowrap text-sm text-secondary-500">${school.totalStudents}</td>
+                            <td class="px-6 py-4 whitespace-nowrap">
+                                <span class="badge badge-${school.averageAbsenceRate > 30 ? 'danger' : school.averageAbsenceRate > 20 ? 'warning' : 'success'}">
+                                    ${school.averageAbsenceRate > 30 ? 'Crítico' : school.averageAbsenceRate > 20 ? 'Atenção' : 'Normal'}
+                                </span>
+                            </td>
+                        </tr>
+                    `).join('')}
+                </tbody>
+            </table>
+        `;
+        
+        container.innerHTML = html;
+    },
+    
+    displayRecommendations(recommendations) {
+        const container = document.getElementById('intervention-recommendations');
+        if (!container) return;
+        
+        const html = recommendations.map(rec => `
+            <div class="p-4 border border-secondary-200 rounded-lg mb-4">
+                <div class="flex items-start justify-between">
+                    <div class="flex-1">
+                        <h5 class="font-semibold text-secondary-900 mb-2">${rec.title}</h5>
+                        <p class="text-secondary-700 mb-2"><strong>Ação:</strong> ${rec.action}</p>
+                        <p class="text-secondary-600 text-sm"><strong>Impacto:</strong> ${rec.impact}</p>
+                    </div>
+                    <span class="badge badge-${rec.priority === 'CRÍTICA' ? 'danger' : rec.priority === 'ALTA' ? 'warning' : 'info'} ml-4">
+                        ${rec.priority}
+                    </span>
+                </div>
+            </div>
+        `).join('');
+        
+        container.innerHTML = html;
+    },
+    
+    async generateAbsenceReport() {
+        if (!this.currentData) {
+            App.showNotification('Execute a análise primeiro para gerar o relatório', 'warning');
+            return;
+        }
+        
+        const reportBtn = document.getElementById('generate-absence-report');
+        const originalText = reportBtn.innerHTML;
+        
+        try {
+            reportBtn.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i>Gerando...';
+            reportBtn.disabled = true;
+            
+            const options = this.getAnalysisOptions();
+            
+            google.script.run
+                .withSuccessHandler(data => {
+                    if (data.success) {
+                        this.displayReport(data.data);
+                        App.showNotification('Relatório gerado com sucesso', 'success');
+                    } else {
+                        App.showNotification('Erro ao gerar relatório: ' + data.message, 'error');
+                    }
+                })
+                .withFailureHandler(error => {
+                    console.error('Erro ao gerar relatório:', error);
+                    App.showNotification('Erro ao gerar relatório: ' + error, 'error');
+                })
+                .GeminiReportService.generateAbsenceAnalysisReport(options);
+                
+        } catch (error) {
+            console.error('Erro ao gerar relatório:', error);
+            App.showNotification('Erro ao gerar relatório: ' + error, 'error');
+        } finally {
+            reportBtn.innerHTML = originalText;
+            reportBtn.disabled = false;
+        }
+    },
+    
+    displayReport(reportData) {
+        // Switch to reports section and display the report
+        const reportSection = document.getElementById('relatorios-section');
+        const reportOutput = document.getElementById('relatorio-output');
+        
+        if (reportSection && reportOutput) {
+            // Show reports section
+            App.showSection('relatorios');
+            
+            // Display the report
+            reportOutput.innerHTML = `
+                <div class="bg-white rounded-lg shadow-sm border border-secondary-200 p-6">
+                    <div class="flex justify-between items-center mb-4">
+                        <h3 class="text-lg font-semibold text-secondary-900">Relatório de Análise de Ausências</h3>
+                        <span class="badge badge-${reportData.type === 'AI' ? 'success' : 'info'}">${reportData.type === 'AI' ? 'IA' : 'Local'}</span>
+                    </div>
+                    <div class="prose max-w-none">
+                        ${this.formatMarkdownReport(reportData.report)}
+                    </div>
+                </div>
+            `;
+        }
+    },
+    
+    formatMarkdownReport(markdown) {
+        return markdown
+            .replace(/^# (.*$)/gim, '<h1 class="text-2xl font-bold mb-4">$1</h1>')
+            .replace(/^## (.*$)/gim, '<h2 class="text-xl font-semibold mb-3">$1</h2>')
+            .replace(/^### (.*$)/gim, '<h3 class="text-lg font-medium mb-2">$1</h3>')
+    }
+};
+</script>
